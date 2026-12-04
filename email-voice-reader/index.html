@@ -1564,16 +1564,27 @@
         // the app kept answering its own voice with "I did not understand
         // that command" (KNOWN-ISSUES.md, 2026-11-30).
         //
-        // Heard words can be the app's echo only if they arrive while it is
-        // talking or within OWN_VOICE_TAIL_MS after, and only words it said
-        // during the current listening session count. Then a whole phrase
-        // of two or more words that the app said word for word is its echo,
-        // and so is any run of OWN_VOICE_RUN_WORDS words in the app's own
-        // order. A single word is never echo: it is far likelier to be
-        // Alene's command. What is left once the echo is removed is her
+        // Heard words can be the app's echo only if the app was talking at
+        // some point from when the recognizer began hearing speech (its
+        // speechstart event, less OWN_VOICE_ECHO_LAG_MS) to when the result
+        // arrived, and only what it said in that span counts. When the speech
+        // began is what matters, not when the result arrived: on 2026-12-04
+        // Alene answered "reply all" just after the app asked "Say Reply to
+        // Sender Only, or Reply All", Chrome delivered the question's echo
+        // and her answer as one late result, and the first version of this
+        // check, which went by arrival time, let the echo through, so "sender
+        // only" won (KNOWN-ISSUES.md, 2026-12-04). A browser that never
+        // reports speechstart still gets that first version: the app talking,
+        // or stopped within OWN_VOICE_TAIL_MS, when the result arrives.
+        //
+        // Then a whole phrase of two or more words that the app said word for
+        // word is its echo, and so is any run of OWN_VOICE_RUN_WORDS words in
+        // the app's own order. A single word is never echo: it is far likelier
+        // to be Alene's command. What is left once the echo is removed is her
         // command, if it is short enough to be one.
         // ============================================================
-        const OWN_VOICE_TAIL_MS = 1500;            // an echo's result can arrive this long after the app stops talking
+        const OWN_VOICE_TAIL_MS = 1500;            // no speechstart: an echo's result can arrive this long after the app stops talking
+        const OWN_VOICE_ECHO_LAG_MS = 500;         // speech heard this soon after the app stops can be its echo trailing off
         const OWN_VOICE_RUN_WORDS = 3;             // this many words in a row, in the app's own order, are its echo
         const OWN_VOICE_MAX_COMMAND_WORDS = 4;     // longest leftover that still counts as a command ("reply to sender only")
         const OWN_VOICE_MEMORY_MS = 2 * 60 * 1000; // how long the app keeps a record of what it said
@@ -1608,6 +1619,39 @@
         }
 
         // ============================================================
+        // LOST-SENTENCE CHECK - Chrome on a Mac can set a sentence aside
+        // The app reads one sentence at a time and asks for the next the
+        // moment the last one ends. Chrome on a Mac sometimes gets that
+        // request a split second before Apple's speech engine reports that
+        // it is free, so Chrome puts the sentence in its waiting line, and
+        // nothing ever takes it out again: Chrome looks at that line only
+        // when a sentence finishes, and none is playing. The app then sits in
+        // silence, with speechSynthesis.speaking stuck at true, until
+        // something cancels (content/browser/speech/tts_controller_impl.cc,
+        // SpeakOrEnqueue and IsSpeaking). On 2026-12-04 Alene heard the
+        // subject line and then silence, most often with Chrome behind other
+        // windows, and Stop then Play cleared it; a test page reproduced it
+        // the same day (KNOWN-ISSUES.md, 2026-12-04).
+        //
+        // The tell is a sentence that has not started LOST_SENTENCE_START_MS
+        // after speak() although nothing is ahead of it in the browser's line
+        // (speechSynthesis.pending is false). speakChunk then cancels, which
+        // clears the stuck line just as the Stop button did, and says the
+        // sentence again. Only Chromium browsers on macOS get this check:
+        // elsewhere a sentence can take longer to start for good reasons (the
+        // iPhone's speech delay), and cancelling would cut it off.
+        // ============================================================
+        const LOST_SENTENCE_START_MS = 1000;  // not started this long after speak(), with nothing ahead of it: lost
+        const LOST_SENTENCE_MAX_TRIES = 3;     // say a lost sentence at most this many times; then the fallback timer moves on
+
+        // Chromium on macOS: Chrome, and browsers built on it (Edge, Brave, Arc).
+        function browserLosesSentences() {
+            const uaData = typeof navigator !== 'undefined' ? navigator.userAgentData : null;
+            return !!(uaData && uaData.platform === 'macOS' &&
+                (uaData.brands || []).some(b => b.brand === 'Chromium'));
+        }
+
+        // ============================================================
         // SPEECH SERVICE - Text-to-speech and speech recognition
         // Uses sentence chunking for mobile browser compatibility
         // ============================================================
@@ -1628,11 +1672,16 @@
                 this.speechGeneration = 0; // Increments each time new speech starts, to invalidate old async loops
 
                 // Own-voice check (see the OWN-VOICE CHECK banner): what the app has
-                // said aloud, when it last stopped talking, and when the current
-                // listening session began.
+                // said aloud, when it last stopped talking, when the current
+                // listening session began, and when that session first heard
+                // speech (0: not yet).
                 this.ownSpeech = [];
                 this.lastSpeechEndedAt = 0;
                 this.listeningSince = 0;
+                this.speechHeardAt = 0;
+
+                // See the LOST-SENTENCE CHECK banner.
+                this.checkForLostSentences = browserLosesSentences();
 
                 // Resume tracking
                 this.remainingSentences = []; // Sentences left to speak when interrupted
@@ -1721,8 +1770,10 @@
                     };
 
                     // Own-voice check: only what the app said during this listening
-                    // session can come back as its echo.
-                    this.recognition.onstart = () => { this.listeningSince = Date.now(); };
+                    // session, from just before it began hearing speech, can come
+                    // back as its echo.
+                    this.recognition.onstart = () => { this.listeningSince = Date.now(); this.speechHeardAt = 0; };
+                    this.recognition.onspeechstart = () => { if (!this.speechHeardAt) this.speechHeardAt = Date.now(); };
 
                     this.recognition.onerror = (event) => {
                         console.error('Speech recognition error:', event.error);
@@ -1771,8 +1822,14 @@
             // A finished result minus anything that was the app's own voice ('' if
             // nothing is left). See the OWN-VOICE CHECK banner.
             withoutOwnVoice(heard) {
-                if (!this.synthesis.speaking && Date.now() - this.lastSpeechEndedAt > OWN_VOICE_TAIL_MS) return heard;
-                const since = this.listeningSince - OWN_VOICE_TAIL_MS;
+                let since;
+                if (this.speechHeardAt) {
+                    since = this.speechHeardAt - OWN_VOICE_ECHO_LAG_MS;
+                } else {
+                    // This browser never said when it began hearing speech: go by arrival time.
+                    if (!this.synthesis.speaking && Date.now() - this.lastSpeechEndedAt > OWN_VOICE_TAIL_MS) return heard;
+                    since = this.listeningSince - OWN_VOICE_TAIL_MS;
+                }
                 const said = this.ownSpeech.filter(s => s.endedAt === null || s.endedAt >= since);
                 if (!said.length) return heard;
                 return commandWithoutOwnVoice(heard, [
@@ -1984,10 +2041,6 @@
                     // Own-voice check: remember what is about to be said, in both forms.
                     const sentence = { text, speechText, endedAt: null };
                     this.rememberOwnSpeech(sentence);
-                    this.currentUtterance = new SpeechSynthesisUtterance(speechText);
-                    this.currentUtterance.rate = 1.0;
-                    this.currentUtterance.pitch = 1.0;
-                    this.currentUtterance.volume = 1.0;
 
                     // WATCHDOG (re-applied 2026-07-13): speechSynthesis intermittently plays
                     // (or silently drops) audio but never fires 'end' or 'error'. Seen on iOS
@@ -2017,17 +2070,61 @@
                         resolve();
                     };
 
-                    this.currentUtterance.onend = finish;
-                    this.currentUtterance.onerror = finish;
-
-                    this.synthesis.speak(this.currentUtterance);
-
-                    // Fallback timer: resolve anyway if 'end' never arrives. The delay is a
-                    // generous upper bound on how long this chunk should take to speak
-                    // (~100 ms/char is well slower than real speech at rate 1.0), so it does not
-                    // cut off legitimate speech — it only fires when the engine has hung.
+                    // Fallback timer length: a generous upper bound on how long this chunk
+                    // should take to speak (~100 ms/char is well slower than real speech at
+                    // rate 1.0), so it does not cut off legitimate speech — it only fires
+                    // when the engine has hung.
                     const estimatedSpeakMs = Math.max(5000, speechText.length * 100);
-                    watchdogTimer = setTimeout(finish, estimatedSpeakMs);
+
+                    // One try at saying the sentence. Only the LOST-SENTENCE CHECK (see its
+                    // banner) makes another, and only after giving this one up.
+                    let tries = 0;
+                    const sayOnce = () => {
+                        tries++;
+                        let started = false;
+                        let abandoned = false;
+                        const utterance = new SpeechSynthesisUtterance(speechText);
+                        utterance.rate = 1.0;
+                        utterance.pitch = 1.0;
+                        utterance.volume = 1.0;
+                        utterance.onstart = () => { started = true; };
+                        utterance.onend = () => { if (!abandoned) finish(); };
+                        utterance.onerror = () => { if (!abandoned) finish(); };
+                        this.currentUtterance = utterance;
+                        this.synthesis.speak(utterance);
+
+                        // Fallback timer: resolve anyway if 'end' never arrives. Each try
+                        // gets the full time.
+                        if (watchdogTimer) clearTimeout(watchdogTimer);
+                        watchdogTimer = setTimeout(() => {
+                            // A sentence that never started is stuck in Chrome's line, and every
+                            // later sentence would wait silently behind it, so clear the line,
+                            // unless newer speech has taken over (its own cancel already did).
+                            if (this.checkForLostSentences && !started && !this.isCancelled &&
+                                generation === this.speechGeneration) {
+                                this.synthesis.cancel();
+                            }
+                            finish();
+                        }, estimatedSpeakMs);
+
+                        if (!this.checkForLostSentences) return;
+                        const checkStarted = () => {
+                            if (started || abandoned || settled) return;
+                            if (this.isCancelled || generation !== this.speechGeneration) return;
+                            // Still waiting its turn behind another sentence: look again later.
+                            if (this.synthesis.pending) {
+                                setTimeout(checkStarted, LOST_SENTENCE_START_MS);
+                                return;
+                            }
+                            if (tries >= LOST_SENTENCE_MAX_TRIES) return; // the fallback timer moves on
+                            abandoned = true;
+                            console.warn('Lost sentence (Chrome never started it); saying it again:', speechText);
+                            this.synthesis.cancel();
+                            sayOnce();
+                        };
+                        setTimeout(checkStarted, LOST_SENTENCE_START_MS);
+                    };
+                    sayOnce();
 
                     // Chrome/mobile bug workaround - resume if paused
                     setTimeout(() => {
