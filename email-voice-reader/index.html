@@ -1555,6 +1555,59 @@
         }
 
         // ============================================================
+        // OWN-VOICE CHECK - the app must not obey its own voice
+        // Without headphones the microphone hears the app reading aloud,
+        // and commands are found by key words anywhere in what was heard
+        // (matchArchive and the rest), so an echo can run a command: on
+        // speakers, hearing its own "Say Send to send" could send a reply.
+        // On 2026-11-30, on Alene's Mac (built-in speakers and microphone),
+        // the app kept answering its own voice with "I did not understand
+        // that command" (KNOWN-ISSUES.md, 2026-11-30).
+        //
+        // Heard words can be the app's echo only if they arrive while it is
+        // talking or within OWN_VOICE_TAIL_MS after, and only words it said
+        // during the current listening session count. Then a whole phrase
+        // of two or more words that the app said word for word is its echo,
+        // and so is any run of OWN_VOICE_RUN_WORDS words in the app's own
+        // order. A single word is never echo: it is far likelier to be
+        // Alene's command. What is left once the echo is removed is her
+        // command, if it is short enough to be one.
+        // ============================================================
+        const OWN_VOICE_TAIL_MS = 1500;            // an echo's result can arrive this long after the app stops talking
+        const OWN_VOICE_RUN_WORDS = 3;             // this many words in a row, in the app's own order, are its echo
+        const OWN_VOICE_MAX_COMMAND_WORDS = 4;     // longest leftover that still counts as a command ("reply to sender only")
+        const OWN_VOICE_MEMORY_MS = 2 * 60 * 1000; // how long the app keeps a record of what it said
+
+        // Both sides in one form: lowercase words, no punctuation.
+        function ownVoiceWords(text) {
+            const normalized = normalizeHeardPhrase(text);
+            return normalized ? normalized.split(' ') : [];
+        }
+
+        // The command left in heardText once the app's own voice is taken out.
+        // saidWordLists holds what the app said, oldest first, as one word list
+        // per form (the text, and the text as pronounced). Returns heardText
+        // unchanged when none of it was the app; '' when all of it was, or when
+        // too much unexplained speech is mixed in to act on safely.
+        function commandWithoutOwnVoice(heardText, saidWordLists) {
+            const heard = ownVoiceWords(heardText);
+            if (heard.length < 2) return heardText;
+            const said = saidWordLists.map(words => ' ' + words.join(' ') + ' ');
+            const appSaid = (from, to) => {
+                const run = ' ' + heard.slice(from, to).join(' ') + ' ';
+                return said.some(s => s.includes(run));
+            };
+            if (appSaid(0, heard.length)) return '';
+            const echo = heard.map(() => false);
+            for (let i = 0; i + OWN_VOICE_RUN_WORDS <= heard.length; i++) {
+                if (appSaid(i, i + OWN_VOICE_RUN_WORDS)) echo.fill(true, i, i + OWN_VOICE_RUN_WORDS);
+            }
+            const kept = heard.filter((_, i) => !echo[i]);
+            if (kept.length === heard.length) return heardText;
+            return kept.length <= OWN_VOICE_MAX_COMMAND_WORDS ? kept.join(' ') : '';
+        }
+
+        // ============================================================
         // SPEECH SERVICE - Text-to-speech and speech recognition
         // Uses sentence chunking for mobile browser compatibility
         // ============================================================
@@ -1573,6 +1626,13 @@
                 this.activeMicStream = null; // getUserMedia stream held open to nudge Chrome mic routing
                 this.isCancelled = false; // Track cancellation for chunked speech
                 this.speechGeneration = 0; // Increments each time new speech starts, to invalidate old async loops
+
+                // Own-voice check (see the OWN-VOICE CHECK banner): what the app has
+                // said aloud, when it last stopped talking, and when the current
+                // listening session began.
+                this.ownSpeech = [];
+                this.lastSpeechEndedAt = 0;
+                this.listeningSince = 0;
 
                 // Resume tracking
                 this.remainingSentences = []; // Sentences left to speak when interrupted
@@ -1625,9 +1685,27 @@
                             }
                             if (this.onInterimDictation) this.onInterimDictation(interimTranscript.trim());
                         } else {
-                            // Command mode: single final result
-                            const command = event.results[0][0].transcript.trim();
-                            console.log('Heard:', command);
+                            // Command mode: act only on FINISHED results, from resultIndex on
+                            // (earlier ones were handled by an earlier event). interimResults
+                            // is false, so a browser should send nothing else, but on
+                            // 2026-11-30 Chrome on Alene's Mac sent a stream of unfinished
+                            // guesses, one growing result. Each one stopped the app mid-word
+                            // and set off "I did not understand that command": the "I, I, I"
+                            // stutter (KNOWN-ISSUES.md, 2026-11-30).
+                            const finished = [];
+                            for (let i = event.resultIndex; i < event.results.length; i++) {
+                                if (event.results[i].isFinal) finished.push(event.results[i][0].transcript.trim());
+                            }
+                            const heard = finished.filter(Boolean).join(' ');
+                            if (!heard) return;
+                            console.log('Heard:', heard);
+                            // Own-voice check: take out the app's own words (OWN-VOICE CHECK
+                            // banner). Returning before cancel() keeps the email reading.
+                            const command = this.withoutOwnVoice(heard);
+                            if (!command) {
+                                console.log("Ignored the app's own voice:", heard);
+                                return;
+                            }
                             // Rapid-repeat guard: if this is an accidental repeat of the command
                             // we just ran (user thought the app didn't hear them because of the
                             // iPhone speech delay and said it again), ignore it — and skip cancel()
@@ -1641,6 +1719,10 @@
                             if (this.onCommand) this.onCommand(command);
                         }
                     };
+
+                    // Own-voice check: only what the app said during this listening
+                    // session can come back as its echo.
+                    this.recognition.onstart = () => { this.listeningSince = Date.now(); };
 
                     this.recognition.onerror = (event) => {
                         console.error('Speech recognition error:', event.error);
@@ -1676,6 +1758,27 @@
                     }
                 }
                 return false;
+            }
+
+            // Own-voice check: keep a record of each sentence the app says aloud,
+            // until OWN_VOICE_MEMORY_MS after it ends.
+            rememberOwnSpeech(sentence) {
+                const cutoff = Date.now() - OWN_VOICE_MEMORY_MS;
+                this.ownSpeech = this.ownSpeech.filter(s => s.endedAt === null || s.endedAt >= cutoff);
+                this.ownSpeech.push(sentence);
+            }
+
+            // A finished result minus anything that was the app's own voice ('' if
+            // nothing is left). See the OWN-VOICE CHECK banner.
+            withoutOwnVoice(heard) {
+                if (!this.synthesis.speaking && Date.now() - this.lastSpeechEndedAt > OWN_VOICE_TAIL_MS) return heard;
+                const since = this.listeningSince - OWN_VOICE_TAIL_MS;
+                const said = this.ownSpeech.filter(s => s.endedAt === null || s.endedAt >= since);
+                if (!said.length) return heard;
+                return commandWithoutOwnVoice(heard, [
+                    ownVoiceWords(said.map(s => s.text).join(' ')),
+                    ownVoiceWords(said.map(s => s.speechText).join(' '))
+                ]);
             }
 
             // Switch to dictation mode: continuous listening with interim results
@@ -1878,6 +1981,9 @@
 
                     // LIC dictionary: apply pronunciation overrides before TTS
                     const speechText = applyLICDictionary(text, LIC_PRONUNCIATION_REPLACEMENTS);
+                    // Own-voice check: remember what is about to be said, in both forms.
+                    const sentence = { text, speechText, endedAt: null };
+                    this.rememberOwnSpeech(sentence);
                     this.currentUtterance = new SpeechSynthesisUtterance(speechText);
                     this.currentUtterance.rate = 1.0;
                     this.currentUtterance.pitch = 1.0;
@@ -1907,6 +2013,7 @@
                         if (settled) return;
                         settled = true;
                         if (watchdogTimer) clearTimeout(watchdogTimer);
+                        sentence.endedAt = this.lastSpeechEndedAt = Date.now();
                         resolve();
                     };
 
