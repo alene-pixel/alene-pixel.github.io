@@ -1720,35 +1720,14 @@
                 (uaData.brands || []).some(b => b.brand === 'Chromium'));
         }
 
-        // ============================================================
-        // IPHONE COMMAND LISTENING (added 2026-12-08)
-        // Since iOS 27, Apple's WebKit, which every iPhone browser runs on,
-        // has a listening bug: a listening session started while the app is
-        // quiet hears only silence, and no session hears anything while the
-        // app is talking (KNOWN-ISSUES.md, 2026-11-30; WebKit bugs 326069
-        // and 321436). Voice commands stopped working. Replies kept working
-        // all along (Alene, 2026-12-07), and replies listen differently: in
-        // one long session (continuous), started just as the app asks its
-        // question (enterDictationMode, then speak()).
-        //
-        // So on an iPhone or iPad, commands listen the way replies do: one
-        // long session, and a fresh one each time the app starts talking
-        // (listenAlongsideSpeech, called by speak, speakWithScroll, and
-        // resume). The session hears nothing while the app talks, but it
-        // stays open and hears the next command once the app goes quiet.
-        // Everywhere else, command listening is unchanged.
-        // ============================================================
-        function browserIsAppleMobile() {
-            if (typeof navigator === 'undefined') return false;
-            return /iPhone|iPad|iPod/.test(navigator.userAgent || '') ||
-                (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); // an iPad asking for the desktop site
-        }
-
         // Words meant for iPhone Voice Control, which does its own tapping
         // ("Tap Archive", "Show names"). The app leaves them alone: if it also
         // ran "Tap Archive", one request would archive two emails, and Alene
-        // would never hear the second. Added 2026-12-08, once Alene turned
-        // Voice Control on and the app could hear on an iPhone again.
+        // would never hear the second. Added 2026-12-08, when Alene began
+        // giving the app's commands through Voice Control. When the app hears
+        // only the command's word ("archive", without "tap"), the rapid-repeat
+        // guard catches it instead: a tap and a spoken command for the same
+        // thing within repeatCommandWindowMs run once (EmailReaderController).
         const VOICE_CONTROL_PHRASE = /^(tap|click|double tap|long press|(show|hide) (names|numbers|grid)|scroll|swipe)\b/;
         function isVoiceControlPhrase(heard) {
             return VOICE_CONTROL_PHRASE.test(String(heard).toLowerCase().replace(/^[^a-z]+/, ''));
@@ -1786,10 +1765,6 @@
                 // See the LOST-SENTENCE CHECK banner.
                 this.checkForLostSentences = browserLosesSentences();
 
-                // iPhone or iPad: commands listen the way replies do (the IPHONE
-                // COMMAND LISTENING banner). Set before initRecognition() reads it.
-                this.listenLikeReplies = browserIsAppleMobile();
-
                 // Resume tracking
                 this.remainingSentences = []; // Sentences left to speak when interrupted
                 this.canResume = false; // Whether there's something to resume
@@ -1815,12 +1790,8 @@
                 if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
                     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
                     this.recognition = new SpeechRecognition();
-                    // Command mode: short sessions, finished results only. On an
-                    // iPhone, one long session as replies use (the IPHONE COMMAND
-                    // LISTENING banner); the code below still acts only on
-                    // finished results.
-                    this.recognition.continuous = this.listenLikeReplies;
-                    this.recognition.interimResults = this.listenLikeReplies;
+                    this.recognition.continuous = false;
+                    this.recognition.interimResults = false;
                     this.recognition.lang = 'en-US';
 
                     this.recognition.onresult = (event) => {
@@ -1968,24 +1939,13 @@
             }
 
             // Switch back to command mode: single utterance, final results only
-            // (on an iPhone, the long session: the IPHONE COMMAND LISTENING banner)
             exitDictationMode() {
                 if (!this.recognition) return;
                 this.dictationMode = false;
                 try { this.recognition.stop(); } catch (e) {}
-                this.recognition.continuous = this.listenLikeReplies;
-                this.recognition.interimResults = this.listenLikeReplies;
+                this.recognition.continuous = false;
+                this.recognition.interimResults = false;
                 // Small delay, then restart in command mode
-                setTimeout(() => this.startListening(), 150);
-            }
-
-            // iPhone or iPad: start a fresh listening session as the app starts
-            // talking, the way enterDictationMode does for a reply (the IPHONE
-            // COMMAND LISTENING banner). Not before the welcome is over, and not
-            // in dictation mode, which starts its own session. Elsewhere: nothing.
-            listenAlongsideSpeech() {
-                if (!this.listenLikeReplies || this.dictationMode || !this.allowAutoRestart || !this.recognition) return;
-                try { this.recognition.stop(); } catch (e) {}
                 setTimeout(() => this.startListening(), 150);
             }
 
@@ -2268,9 +2228,6 @@
                 this.speechGeneration++;
                 const myGeneration = this.speechGeneration;
 
-                // iPhone: listen alongside this speech (IPHONE COMMAND LISTENING banner)
-                this.listenAlongsideSpeech();
-
                 // Keep screen on while speaking
                 this.acquireWakeLock();
 
@@ -2307,9 +2264,6 @@
                 // Increment generation FIRST to invalidate any old async speech loops
                 this.speechGeneration++;
                 const myGeneration = this.speechGeneration;
-
-                // iPhone: listen alongside this speech (IPHONE COMMAND LISTENING banner)
-                this.listenAlongsideSpeech();
 
                 // Keep screen on while speaking
                 this.acquireWakeLock();
@@ -2399,9 +2353,6 @@
                 // Increment generation to invalidate any old loops
                 this.speechGeneration++;
                 const myGeneration = this.speechGeneration;
-
-                // iPhone: listen alongside this speech (IPHONE COMMAND LISTENING banner)
-                this.listenAlongsideSpeech();
 
                 // Keep screen on while speaking
                 this.acquireWakeLock();
@@ -3500,10 +3451,18 @@
                 // did not hear them and repeats the command. Without this guard the first
                 // command runs on the intended email AND the repeat runs on the NEXT email
                 // (e.g. archives an email the user never meant to touch). We remember the
-                // last voice command we actually ran; an identical command heard again
+                // last command we actually ran; an identical command heard again
                 // within the window below is treated as an accidental repeat and ignored.
+                // Since 2026-12-08 taps count too, in both directions: with iPhone Voice
+                // Control, one "Tap Archive" is a tap AND may reach the app's own
+                // listening as "archive", and whichever arrives second would archive
+                // the next email, unheard. So a spoken command right after a tap of the
+                // same button, or a tap right after the same spoken command, runs once.
+                // Taps after taps are left to buttonsLockedUntil, so tapping Leap three
+                // times still leaps three times.
                 this.lastExecutedCommandId = null;
                 this.lastExecutedCommandTime = 0;
+                this.lastExecutedCommandVia = null; // 'voice' or 'tap'
                 this.repeatCommandWindowMs = 3000; // Tunable: shrink if it eats intended repeats; grow if doubles still slip through
 
                 // Quiet mode: ON after a deliberate Stop or Sign Out (spoken or tapped) —
@@ -3743,8 +3702,23 @@
                                     console.log('Command ignored — too soon after previous tap (preventing double-tap):', cmd.id);
                                     return;
                                 }
+                                // The same request heard twice: a tap of the command the app
+                                // just ran by voice (iPhone Voice Control's "Tap Archive",
+                                // which the app also heard as "archive"). Run it once, and
+                                // leave the reading going. See the rapid-repeat guard in the
+                                // constructor.
+                                if (this.lastExecutedCommandVia === 'voice' && this.lastExecutedCommandId === cmd.id &&
+                                    Date.now() - this.lastExecutedCommandTime <= this.repeatCommandWindowMs) {
+                                    console.log('Tap ignored — the same command just ran by voice:', cmd.id);
+                                    return;
+                                }
                                 this.buttonsLockedUntil = Date.now() + 1000;
                                 this.speech.cancel(); // Stop any ongoing speech immediately
+                                // Remember the tap, so the same command heard by voice just
+                                // after it is not run again (shouldSuppressRepeat).
+                                this.lastExecutedCommandId = cmd.id;
+                                this.lastExecutedCommandTime = Date.now();
+                                this.lastExecutedCommandVia = 'tap';
                                 // Any tapped command re-engages the app, so quiet mode ends.
                                 // stopReading()/signOut() set it back to true inside themselves.
                                 this.quietMode = false;
@@ -3973,6 +3947,7 @@
                     // (see shouldSuppressRepeat and the rapid-repeat guard in the constructor).
                     this.lastExecutedCommandId = cmd.id;
                     this.lastExecutedCommandTime = Date.now();
+                    this.lastExecutedCommandVia = 'voice';
                     // Any recognized command re-engages the app, so quiet mode ends.
                     // stopReading()/signOut() set it back to true inside themselves.
                     this.quietMode = false;
@@ -3999,8 +3974,10 @@
 
             // Pure pre-check (no side effects) used by SpeechService BEFORE it cancels
             // ongoing speech. Returns true when the spoken words map to the SAME command
-            // we just executed, and that happened within repeatCommandWindowMs — i.e. an
-            // accidental rapid repeat caused by the iPhone speech delay. Matching through
+            // we just executed, by voice or by tap, and that happened within
+            // repeatCommandWindowMs — i.e. an accidental rapid repeat caused by the
+            // iPhone speech delay, or Voice Control's "Tap Archive" also heard by the
+            // app as "archive" (the rapid-repeat guard in the constructor). Matching through
             // findCommandForSpeech, as handleCommand does, keeps the two in lockstep, so
             // the id compared here is exactly the command that would otherwise run.
             shouldSuppressRepeat(spokenCommand) {
