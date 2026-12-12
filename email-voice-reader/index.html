@@ -5350,7 +5350,10 @@
                 if (match) {
                     await this.speech.speak('I found an unsubscribe link. I will click it. You may need to take some action in your browser.');
                     this.view.updateStatus('Opening unsubscribe link...');
-                    window.open(match[0], '_blank');
+                    // A link found in the email's HTML version writes "&" as "&amp;", and a site
+                    // may not read a link opened that way (2026-12-12; the iPhone app's
+                    // EmailText.unsubscribeLink does the same).
+                    window.open(match[0].replace(/&amp;/g, '&'), '_blank');
                     await this.speech.speak('Link opened. What would you like to do with this email?');
                     return; // Wait for user's next command (e.g., archive, next, etc.)
                 } else {
