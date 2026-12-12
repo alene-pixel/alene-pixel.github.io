@@ -1442,26 +1442,40 @@
                 // verified against Alene's real inbox (81KB email: infinite hang -> 28ms).
                 body = body.replace(/[a-z-]+\s*:\s*[^;]{0,200}!important[^;]{0,40};?/gi, '');
                 // Decode HTML entities (both named like &nbsp; and numeric like &#847; or &#x20;)
-                body = body.replace(/&#(\d+);/g, (match, dec) => {
-                    const char = String.fromCharCode(dec);
-                    // Replace zero-width/invisible characters with nothing
-                    if (dec < 32 || (dec >= 127 && dec <= 159) || dec === 847 || dec === 8203 || dec === 8204 || dec === 8205) {
+                // A numeric entity becomes its character, or nothing for control and
+                // invisible characters (&#847;, &#8203;, &#8204;, &#8205;) and for numbers
+                // that name no character. Fixed 2026-12-11: the decimal branch compared
+                // the digits, a string, to numbers with ===, which is never true, so it
+                // kept the invisible ones; and String.fromCharCode garbled anything past
+                // U+FFFF, such as an emoji written as &#128512;, which fromCodePoint keeps.
+                const entityCharacter = (code) => {
+                    if (code < 32 || (code >= 127 && code <= 159) || code === 847 || code === 8203 || code === 8204 || code === 8205) {
                         return '';
                     }
-                    return char;
-                });
-                body = body.replace(/&#x([0-9a-f]+);/gi, (match, hex) => {
-                    const dec = parseInt(hex, 16);
-                    if (dec < 32 || (dec >= 127 && dec <= 159) || dec === 847 || dec === 8203 || dec === 8204 || dec === 8205) {
-                        return '';
-                    }
-                    return String.fromCharCode(dec);
-                });
+                    // Past the last character, or half of a pair (as the iPhone app does)
+                    if (code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) return '';
+                    return String.fromCodePoint(code);
+                };
+                body = body.replace(/&#(\d+);/g, (match, dec) => entityCharacter(parseInt(dec, 10)));
+                body = body.replace(/&#x([0-9a-f]+);/gi, (match, hex) => entityCharacter(parseInt(hex, 16)));
                 body = body.replace(/&nbsp;/gi, ' ');
                 body = body.replace(/&amp;/gi, '&');
                 body = body.replace(/&lt;/gi, '<');
                 body = body.replace(/&gt;/gi, '>');
                 body = body.replace(/&quot;/gi, '"');
+                // Punctuation that newsletters write as named entities, decoded before the
+                // line below turns every other named entity into a space. Until 2026-12-11
+                // these became spaces too, so "doesn&rsquo;t" was read "doesn t". Matched
+                // with case, as HTML names them (&Prime; is not &prime;). Same list, and
+                // same place in the order, as the iPhone app's EmailText.typographicEntities.
+                const typographicEntities = {
+                    rsquo: '\u2019', lsquo: '\u2018', rdquo: '\u201D', ldquo: '\u201C',
+                    apos: "'", mdash: '\u2014', ndash: '\u2013', hellip: '\u2026',
+                    copy: '\u00A9', reg: '\u00AE', trade: '\u2122', bull: '\u2022',
+                    middot: '\u00B7', laquo: '\u00AB', raquo: '\u00BB',
+                };
+                body = body.replace(new RegExp(`&(${Object.keys(typographicEntities).join('|')});`, 'g'),
+                    (match, name) => typographicEntities[name]);
                 body = body.replace(/&[a-z]+;/gi, ' '); // Any remaining named entities
                 body = body.replace(/\s+/g, ' ');
                 return body.trim();
@@ -2110,7 +2124,26 @@
             splitIntoSentences(text) {
                 // Split on sentence-ending punctuation followed by space or end
                 // Keep the punctuation with the sentence
-                const sentences = text.match(/[^.!?]+[.!?]+[\s]*/g) || [text];
+                const sentencePattern = /[^.!?]+[.!?]+[\s]*/g;
+                const sentences = [];
+                let end = 0;
+                let match;
+                while ((match = sentencePattern.exec(text)) !== null) {
+                    sentences.push(match[0]);
+                    end = match.index + match[0].length;
+                }
+                // The words after the last . ! or ? are one more sentence. The pattern
+                // finds only text that ends in one of those, so until 2026-12-11 an
+                // email ending "See you at 3 pm" was never read to the end. Kept only
+                // if they hold a letter or digit (in any language; \p{M} matches the
+                // iPhone app, whose .alphanumerics counts marks, such as the one in ❤️),
+                // so stray dots are still skipped. With no . ! or ? at all, the whole
+                // text is one sentence, as before. The iPhone app's SpeechText.split
+                // does the same.
+                if (end < text.length) {
+                    const rest = text.slice(end);
+                    if (sentences.length === 0 || /[\p{L}\p{M}\p{N}]/u.test(rest)) sentences.push(rest);
+                }
                 // Filter out empty strings and trim
                 return sentences.map(s => s.trim()).filter(s => s.length > 0);
             }
