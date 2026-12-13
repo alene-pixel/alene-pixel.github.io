@@ -3587,13 +3587,17 @@
                     {
                         id: 'reply', icon: '↩️', label: 'Reply',
                         voiceMatch: (cmd) => cmd.includes('respond') || cmd.includes('reply') || cmd.includes('apply'),
-                        isAvailable: () => m.hasEmail && ['reading', 'idle'].includes(m.state),
+                        // 'reading-attachment' too, so Reply and Forward work part-way through an
+                        // attachment (Alene, 2026-12-12). The tap or voice wrapper's speech.cancel()
+                        // keeps its place, so "play" after the reply goes on with the attachment.
+                        isAvailable: () => m.hasEmail && ['reading', 'idle', 'reading-attachment'].includes(m.state),
                         execute: () => this.handleReply()
                     },
                     {
                         id: 'forward', icon: '➡️', label: 'Forward',
                         voiceMatch: (cmd) => cmd.includes('forward'),
-                        isAvailable: () => m.hasEmail && ['reading', 'idle'].includes(m.state),
+                        // 'reading-attachment' for the same reason as Reply above.
+                        isAvailable: () => m.hasEmail && ['reading', 'idle', 'reading-attachment'].includes(m.state),
                         execute: () => this.handleForward()
                     },
                     {
@@ -5393,6 +5397,15 @@
                     return;
                 }
 
+                // Says the reading stopped, unless Reply or Forward has taken over
+                // (possible part-way since 2026-12-12): their own status, with its
+                // instructions, stays on screen.
+                const showStopped = () => {
+                    if (['idle', 'reading-attachment'].includes(this.model.state)) {
+                        this.view.updateStatus('Stopped reading attachments');
+                    }
+                };
+
                 // Set state so Stop button appears and Read Attachments button hides
                 this.model.setState('reading-attachment');
                 this.view.updateStatus('Extracting attachment text...');
@@ -5405,7 +5418,7 @@
                 }
 
                 if (this.model.state !== 'reading-attachment') {
-                    this.view.updateStatus('Stopped reading attachments');
+                    showStopped();
                     return;
                 }
 
@@ -5413,7 +5426,7 @@
                 // before moving on to the next.
                 for (let i = 0; i < readableAttachments.length; i++) {
                     if (this.model.state !== 'reading-attachment') {
-                        this.view.updateStatus('Stopped reading attachments');
+                        showStopped();
                         return;
                     }
 
@@ -5433,21 +5446,23 @@
                         );
 
                         if (this.model.state !== 'reading-attachment') {
-                            this.view.updateStatus('Stopped reading attachments');
+                            showStopped();
                             return;
                         }
 
                         result = await this.gmail.extractPdfTextViaOcr(
                             result.base64Data,
                             (msg) => {
+                                // true stops the scan: another command took over.
+                                if (this.model.state !== 'reading-attachment') return true;
                                 this.view.updateStatus(msg);
-                                return this.model.state !== 'reading-attachment';
+                                return false;
                             }
                         );
                     }
 
                     if (this.model.state !== 'reading-attachment') {
-                        this.view.updateStatus('Stopped reading attachments');
+                        showStopped();
                         return;
                     }
 
@@ -5466,7 +5481,7 @@
                     await this.speech.speakWithScroll(textForSpeech, this.view, 0);
 
                     if (this.speech.isCancelled || this.model.state !== 'reading-attachment') {
-                        this.view.updateStatus('Stopped reading attachments');
+                        showStopped();
                         return;
                     }
                 }
