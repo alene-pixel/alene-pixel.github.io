@@ -3355,6 +3355,15 @@
         const MISHEARING_MAX_WORDS_BEFORE_PLAY = 3;
         const MISHEARING_PLAY_COMMAND_IDS = new Set(['start', 'continue']);
 
+        // A miss heard this soon before a spoken command came with it, as a
+        // piece of the same phrase: the speech recognizer can hand over one
+        // phrase in two pieces at the same instant ("Mark as," then "read."),
+        // and the first piece is not a try at the command. On Alene's iPhone
+        // the pieces came 0 to 10 milliseconds apart, and nothing else came
+        // within 800 (the iPhone app's logs of December 12–14, 2026). A tap is
+        // never a piece of a phrase, so this applies to spoken commands only.
+        const MISHEARING_SAME_PHRASE_MS = 250;
+
         // Notes not yet filed (no connection, or the sign-in pass close to
         // expiring) wait in this phone's storage and go with the next note.
         const MISHEARING_QUEUE_KEY = 'voiceEmailMishearingQueue';
@@ -3387,9 +3396,10 @@
         //     archive: ['harsh dive'],
         const LEARNED_COMMAND_PHRASES = {
             markread: ['marcus is mad', 'market bread', 'margaret red', 'margaret read', 'march red', 'march read', 'park in the red', 'or red', 'bread', 'thread', 'mark as unread',
-                       'margot red', 'heart red', 'mark add read', 'corus red', 'marcus mad', 'arca red', 'marked as read', 'market thread'],
+                       'margot red', 'heart red', 'mark add read', 'corus red', 'marcus mad', 'arca red', 'marked as read', 'market thread',
+                       'markets red'],
             leap: ['delete', 'lead'],
-            archive: ['occupied', 'our cup'],
+            archive: ['occupied', 'our cup', 'sarcive'],
             send: ['band', 'spend', 'then'],
             yes: ['yeah'],
         };
@@ -4075,14 +4085,18 @@
                     this.pendingMisses = [];
                     if (!misses.length) return;
                     const now = Date.now();
+                    // A miss that came with a spoken command, at the same instant,
+                    // was a piece of the same phrase, not a try at it.
+                    const tries = via === 'voice'
+                        ? misses.filter(m => now - m.at > MISHEARING_SAME_PHRASE_MS) : misses;
                     // Walk back from the command. Each miss must come within the gap
                     // of whatever came after it, so a run of retries stays together
                     // and older, unrelated speech drops off.
                     const chain = [];
                     let next = now;
-                    for (let i = misses.length - 1; i >= 0 && next - misses[i].at <= MISHEARING_CHAIN_GAP_MS; i--) {
-                        chain.unshift(misses[i]);
-                        next = misses[i].at;
+                    for (let i = tries.length - 1; i >= 0 && next - tries[i].at <= MISHEARING_CHAIN_GAP_MS; i--) {
+                        chain.unshift(tries[i]);
+                        next = tries[i].at;
                     }
                     const maxWords = MISHEARING_PLAY_COMMAND_IDS.has(cmd.id)
                         ? MISHEARING_MAX_WORDS_BEFORE_PLAY : MISHEARING_MAX_WORDS;
