@@ -3397,9 +3397,9 @@
         const LEARNED_COMMAND_PHRASES = {
             markread: ['marcus is mad', 'market bread', 'margaret red', 'margaret read', 'march red', 'march read', 'park in the red', 'or red', 'bread', 'thread', 'mark as unread',
                        'margot red', 'heart red', 'mark add read', 'corus red', 'marcus mad', 'arca red', 'marked as read', 'market thread',
-                       'markets red'],
+                       'markets red', 'redd', 'athred', 'at red'],
             leap: ['delete', 'lead'],
-            archive: ['occupied', 'our cup', 'sarcive'],
+            archive: ['occupied', 'our cup', 'sarcive', 'perchive'],
             send: ['band', 'spend', 'then'],
             yes: ['yeah'],
         };
@@ -3624,7 +3624,9 @@
                     },
                     {
                         id: 'leap', icon: '🏃🏿‍♀️‍➡️', label: 'Leap',
-                        voiceMatch: (cmd) => cmd.includes('leap') || cmd.includes('lee') || cmd.includes('leak') || cmd.includes('leaf') || cmd.includes('leave'),
+                        // "lee" counts only as a word of its own (December 15, 2026),
+                        // since names such as Colleen and Kathleen contain it.
+                        voiceMatch: (cmd) => cmd.includes('leap') || /\blee\b/.test(cmd) || cmd.includes('leak') || cmd.includes('leaf') || cmd.includes('leave'),
                         isAvailable: () => m.hasEmail && ['reading', 'idle', 'reading-attachment'].includes(m.state),
                         execute: () => this.handleSkipForward()
                     },
