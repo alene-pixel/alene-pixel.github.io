@@ -793,6 +793,7 @@
             'USA': 'U. S. A.',  // spell out the letters, don't say "oosa"
             'legalimpactforchickens': 'Legal Impact for Chickens',  // say the four words, not the run-together domain. formatTextForSpeech() already turns "alene@legalimpactforchickens.org" into "alene at legalimpactforchickens dot org" before this runs, so this catches the standalone token.
             'Nilsson': 'Nil, sin',  // iOS TTS. Alene chose this comma form on 2026-06-16 after testing candidates by emailing them to herself in the real app; it was the closest to how Isabella's surname should sound. Prior forms: 'nill sun' (late stress, "nill-SUN") and the period form 'nill. sun' (regressed to "neel-SUN" mid-sentence). Lesson: tune candidates IN CONTEXT (embedded in a sentence), not in isolation, because the default voice shifts vowel+stress around internal phrase breaks. One-word spellings (Nilson/Nillson) -> "NEEL".
+            'animalpartisan': 'Animal Partisan',  // Animal Partisan's domain: "mira at animalpartisan dot org" is said "Animal Partisan dot org," not one run-together word (Alene, Dec. 16, 2026). Same trick as 'legalimpactforchickens' above.
             'altacpa': 'Alta C. P. A.'  // Alta CPA Group is LIC's audit firm (contacts Carrie Schenker, Jamie Griffith), whose addresses end in @altacpa.com. Say "Alta C P A", not the run-together word "altacpa". formatTextForSpeech() already turns "carrie@altacpa.com" into "carrie at altacpa dot com" before this runs, so this catches the standalone "altacpa" token (works for "altacpa.com" written as a website too). Letter-spelling uses the period+space form, same as USA above. Not yet tested in-app by Alene as of 2026-07-09.
         };
 
@@ -842,6 +843,16 @@
             // "N." (North, middle initials) — e.g. "John N. Smith" or
             // "123 N. Main St." — because the reader speaks names and addresses.
             result = result.replace(/\bn\.\s?(\d)/g, 'note $1');
+            // "Re:" (a reply's subject line) is said "Regarding," not "ray"
+            // (Alene, Dec. 16, 2026). Any capitalization; never right after an
+            // apostrophe, so a rare "we're:" keeps its word.
+            result = result.replace(/(?<!['\u2019])\bre:/gi, 'Regarding:');
+            // "Mon" and "Mon." are said "Monday," not "moan" (Alene, Dec. 16,
+            // 2026). Capital M only, so "c'mon" is untouched. A "Mon." that
+            // ends a sentence (a capital letter or the end follows) keeps its
+            // period; any other "Mon." loses it, so "Mon. at 3" stays one sentence.
+            result = result.replace(/\bMon\.(?=\s+[A-Z]|\s*$)/g, 'Monday.');
+            result = result.replace(/\bMon\b\.?/g, 'Monday');
             return result;
         }
         // ============================================================
