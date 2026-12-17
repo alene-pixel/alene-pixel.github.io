@@ -796,7 +796,10 @@
             'animalpartisan': 'Animal Partisan',  // Animal Partisan's domain: "mira at animalpartisan dot org" is said "Animal Partisan dot org," not one run-together word (Alene, Dec. 16, 2026). Same trick as 'legalimpactforchickens' above.
             'noreply': 'No Reply',  // the sender of many automatic emails ("GitHub <noreply@github.com>"): say "no reply," not the run-together "NOR-plee" (Alene, Dec. 16, 2026). Both Apple's Samantha and the iPhone app's Kokoro voice said it wrong; "no-reply," with its hyphen, was already said right. The word boundaries also catch it inside "mail-noreply" and "noreply-dmarc-support."
             'donotreply': 'Do Not Reply',  // the same kind of address, which both voices said "DON-uh-treply"; added with 'noreply' (Dec. 16, 2026).
-            'altacpa': 'Alta C. P. A.'  // Alta CPA Group is LIC's audit firm (contacts Carrie Schenker, Jamie Griffith), whose addresses end in @altacpa.com. Say "Alta C P A", not the run-together word "altacpa". formatTextForSpeech() already turns "carrie@altacpa.com" into "carrie at altacpa dot com" before this runs, so this catches the standalone "altacpa" token (works for "altacpa.com" written as a website too). Letter-spelling uses the period+space form, same as USA above. Not yet tested in-app by Alene as of 2026-07-09.
+            'altacpa': 'Alta C. P. A.',  // Alta CPA Group is LIC's audit firm (contacts Carrie Schenker, Jamie Griffith), whose addresses end in @altacpa.com. Say "Alta C P A", not the run-together word "altacpa". formatTextForSpeech() already turns "carrie@altacpa.com" into "carrie at altacpa dot com" before this runs, so this catches the standalone "altacpa" token (works for "altacpa.com" written as a website too). Letter-spelling uses the period+space form, same as USA above. Not yet tested in-app by Alene as of 2026-07-09.
+            'animaloutlook': 'Animal Outlook',  // Animal Outlook's domain name, as in "animaloutlook.org": "Animal Outlook Dot Org" (Alene, Dec. 17, 2026).
+            'donorbox': 'Donor Box',  // the donation site's domain name, as in "donorbox.org": "Donor Box Dot Org" (Alene, Dec. 17, 2026).
+            'clockworkoperations': 'Clockwork Operations'  // LIC's bookkeeper's domain name, as in "clockworkoperations.com": "Clockwork Operations Dot Com" (Alene, Dec. 17, 2026).
         };
 
         function applyLICDictionary(text, dictionary) {
@@ -849,12 +852,30 @@
             // (Alene, Dec. 16, 2026). Any capitalization; never right after an
             // apostrophe, so a rare "we're:" keeps its word.
             result = result.replace(/(?<!['\u2019])\bre:/gi, 'Regarding:');
-            // "Mon" and "Mon." are said "Monday," not "moan" (Alene, Dec. 16,
-            // 2026). Capital M only, so "c'mon" is untouched. A "Mon." that
-            // ends a sentence (a capital letter or the end follows) keeps its
-            // period; any other "Mon." loses it, so "Mon. at 3" stays one sentence.
-            result = result.replace(/\bMon\.(?=\s+[A-Z]|\s*$)/g, 'Monday.');
-            result = result.replace(/\bMon\b\.?/g, 'Monday');
+            // A weekday's short form, as in an email's "On Thu, Dec 18, 2026
+            // at 9:02 AM, Kathryn wrote:", is said in full: "Mon" was said
+            // "moan" and "Thu" "thoo" (Alene, Dec. 16 and 17, 2026), and the
+            // iPhone app's Kokoro voice said "Tue" "too" and "Fri" "fry" (Dec.
+            // 17, 2026). A capital first letter only, so "c'mon" is untouched.
+            // A short form with a period that ends a sentence (a capital
+            // letter or the end follows) keeps the period; any other loses it,
+            // so "Mon. at 3" stays one sentence. "Sat" and "Sun" are words too,
+            // so they change only before a date ("Sat, Dec 20").
+            const WEEKDAYS = { Mon: 'Monday', Tue: 'Tuesday', Tues: 'Tuesday', Wed: 'Wednesday', Weds: 'Wednesday',
+                               Thu: 'Thursday', Thur: 'Thursday', Thurs: 'Thursday', Fri: 'Friday',
+                               Sat: 'Saturday', Sun: 'Sunday' };
+            result = result.replace(/\b(Mon|Tues?|Weds?|Thu|Thurs?|Fri)\.(?=\s+[A-Z]|\s*$)/g, (m, day) => WEEKDAYS[day] + '.');
+            result = result.replace(/\b(Mon|Tues?|Weds?|Thu|Thurs?|Fri)\b\.?/g, (m, day) => WEEKDAYS[day]);
+            result = result.replace(/\b(Sat|Sun)\b\.?(?=,?\s+(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b|\d))/g,
+                                    (m, day) => WEEKDAYS[day]);
+            // "a.m." and "p.m." after a time are written "A M" and "P M", so
+            // their periods don't break the sentence apart (the reader said
+            // "9:30 a." and "m." as two sentences) and every voice says the
+            // letters: the iPhone app's Kokoro voice said "9:30 a.m." as
+            // "nine thirty am," like the word "am" (Dec. 17, 2026). One that
+            // ends a sentence keeps a period, as the weekdays' do.
+            result = result.replace(/(\d)\s?([aApP])\.?[mM]\.(?=\s+[A-Z]|\s*$)/g, (m, d, ap) => `${d} ${ap.toUpperCase()} M.`);
+            result = result.replace(/(\d)\s?([aApP])\.?[mM]\b\.?/g, (m, d, ap) => `${d} ${ap.toUpperCase()} M`);
             return result;
         }
         // ============================================================
