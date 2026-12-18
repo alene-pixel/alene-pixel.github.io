@@ -877,6 +877,251 @@
             // ends a sentence keeps a period, as the weekdays' do.
             result = result.replace(/(\d)\s?([aApP])\.?[mM]\.(?=\s+[A-Z]|\s*$)/g, (m, d, ap) => `${d} ${ap.toUpperCase()} M.`);
             result = result.replace(/(\d)\s?([aApP])\.?[mM]\b\.?/g, (m, d, ap) => `${d} ${ap.toUpperCase()} M`);
+            return applyCitationPronunciations(result);
+        }
+
+        // Legal citations, read the way a lawyer says them (Dec. 17, 2026).
+        // The iPhone app's Kokoro voice read "(3d Cir. 1999)" as "three days
+        // Sir," "2d" as "two days," and "F.3d" as "F dot three D," and every
+        // period inside a citation ended a sentence, so "Smith v. Jones, 123
+        // F.3d 456" was read in pieces. applyCitationPronunciations, run at the
+        // end of applyLegalPronunciations, writes each abbreviation out or
+        // drops its period: "123 F.3d 456, 460 (3d Cir. 1999)" becomes "123 F
+        // third 456, 460 (Third Circuit 1999)". An abbreviation whose period
+        // ends a paragraph or the text keeps the period, so the sentence still
+        // ends there. The iPhone app's SpeechText.citations is the same, rule
+        // for rule; its tools/parity_check.sh compares the two.
+        const CITATION_MONTHS = { Jan: 'January', Feb: 'February', Mar: 'March', Apr: 'April', Jun: 'June',
+                                  Jul: 'July', Aug: 'August', Sep: 'September', Sept: 'September',
+                                  Oct: 'October', Nov: 'November', Dec: 'December' };
+        // The federal courts of appeals, as in "(3d Cir. 1999)".
+        const CITATION_CIRCUITS = { '1st': 'First', '2d': 'Second', '2nd': 'Second', '3d': 'Third', '3rd': 'Third',
+                                    '4th': 'Fourth', '5th': 'Fifth', '6th': 'Sixth', '7th': 'Seventh',
+                                    '8th': 'Eighth', '9th': 'Ninth', '10th': 'Tenth', '11th': 'Eleventh' };
+        // A reporter's series, as in "F.3d" and "Cal. App. 4th".
+        const CITATION_SERIES = { '2d': 'second', '3d': 'third', '4th': 'fourth', '5th': 'fifth' };
+        // The federal rules, as in "Fed. R. Civ. P. 12(b)(6)".
+        const CITATION_RULES = { Civ: 'Civil', Crim: 'Criminal', App: 'Appellate', Bankr: 'Bankruptcy' };
+        // Courts' names, written out, longest first.
+        const CITATION_COURTS = [
+            [/\bCal\.\s?Ct\.\s?App\./g, 'California Court of Appeal'],
+            [/\bCt\.\s?App\./g, 'Court of Appeals'],
+            [/\bCrim\.\s?App\./g, 'Criminal Appeals'],
+            [/\bApp\.\s?Div\./g, 'Appellate Division'],
+            [/\bApp\.\s?Ct\./g, 'Appellate Court'],
+            [/\bSuper\.\s?Ct\./g, 'Superior Court'],
+            [/\bSup\.\s?Ct\./g, 'Supreme Court'],
+            [/\bDist\.\s?Ct\./g, 'District Court'],
+            [/\bCir\.\s?Ct\./g, 'Circuit Court'],
+            [/\bCt\.\s?Cl\./g, 'Court of Claims'],
+            [/\bFed\.\s?Cl\./g, 'Federal Claims'],
+            [/\bCh\.\s?Div\./g, 'Chancery Division'],
+            [/\bDel\.\s?Ch\./g, 'Delaware Chancery'],
+            [/\bJud\.\s?Dist\./g, 'Judicial District'],
+            [/\bBankr\./g, 'Bankruptcy'],
+        ];
+        // California's codes and constitution, as the California Style
+        // Manual and Bluebook write them ("Pen. Code, § 597"; "Cal. Corp.
+        // Code § 14502").
+        const CITATION_CALIFORNIA = [
+            [/\bCode\s?Civ\.\s?Proc\./g, 'Code of Civil Procedure'],
+            [/\bBus\.\s?&\s?Prof\.\s?Code\b/g, 'Business and Professions Code'],
+            [/\bHealth\s?&\s?Saf\.\s?Code\b/g, 'Health and Safety Code'],
+            [/\bFood\s?&\s?Agr(?:ic)?\.\s?Code\b/g, 'Food and Agricultural Code'],
+            [/\bWelf\.\s?&\s?Inst\.\s?Code\b/g, 'Welfare and Institutions Code'],
+            [/\bRev\.\s?&\s?Tax\.\s?Code\b/g, 'Revenue and Taxation Code'],
+            [/\bCode\s?Regs\./g, 'Code of Regulations'],
+            [/\bCal\.\s?Const\./g, 'California Constitution'],
+            [/\bU\.\s?S\.\s?Const\./g, 'U S Constitution'],
+        ];
+        const CITATION_CODE_NAMES = { Pen: 'Penal', Corp: 'Corporations', Civ: 'Civil', Gov: 'Government',
+                                      Evid: 'Evidence', Veh: 'Vehicle', Fam: 'Family', Prob: 'Probate',
+                                      Lab: 'Labor', Ins: 'Insurance' };
+        const CITATION_PARTS = { tit: 'title', art: 'article', amend: 'amendment', cl: 'clause',
+                                 subd: 'subdivision', subds: 'subdivisions', par: 'paragraph', pars: 'paragraphs' };
+        // Words in reporters', courts', and statutes' names, without their
+        // periods: "Cal. Rptr." is "California Reporter," "(Pa. Super. 2019)"
+        // "(Pennsylvania Superior 2019)."
+        const CITATION_PLACES = { Ala: 'Alabama', Ariz: 'Arizona', Ark: 'Arkansas', Cal: 'California',
+            Colo: 'Colorado', Conn: 'Connecticut', Del: 'Delaware', Fla: 'Florida', Ga: 'Georgia', Haw: 'Hawaii',
+            Ill: 'Illinois', Ind: 'Indiana', Kan: 'Kansas', Ky: 'Kentucky', La: 'Louisiana', Me: 'Maine',
+            Md: 'Maryland', Mass: 'Massachusetts', Mich: 'Michigan', Minn: 'Minnesota', Miss: 'Mississippi',
+            Mo: 'Missouri', Mont: 'Montana', Neb: 'Nebraska', Nev: 'Nevada', Okla: 'Oklahoma', Or: 'Oregon',
+            Pa: 'Pennsylvania', Tenn: 'Tennessee', Tex: 'Texas', Vt: 'Vermont', Va: 'Virginia',
+            Wash: 'Washington', Wis: 'Wisconsin', Wyo: 'Wyoming' };
+        const CITATION_COURT_WORDS = { Ch: 'Chancery', Cir: 'Circuit', Cl: 'Claims', Commw: 'Commonwealth',
+            Crim: 'Criminal', Ct: 'Court', Dist: 'District', Div: 'Division', Fam: 'Family', Fed: 'Federal',
+            Jud: 'Judicial', Juv: 'Juvenile', Mun: 'Municipal', Prob: 'Probate', Sup: 'Supreme',
+            Super: 'Superior', Vet: 'Veterans' };
+        const CITATION_REPORTER_WORDS = { Rptr: 'Reporter', So: 'Southern', "App'x": 'Appendix', Appx: 'Appendix',
+                                          Rev: 'Review' };
+        const CITATION_STATUTE_WORDS = { Ann: 'Annotated', Cent: 'Century', Comp: 'Compiled', Cons: 'Consolidated',
+                                         Consol: 'Consolidated', Gen: 'General', Mkts: 'Markets', Reg: 'Regulation',
+                                         Rev: 'Revised', Stat: 'Statutes', Treas: 'Treasury' };
+        // A company's name ends "Inc.," "Co.," "Ltd.," or "Corp." (Kokoro says
+        // "Inc" as "ink").
+        const CITATION_COMPANY_WORDS = { Inc: 'Inc', Co: 'Company', Ltd: 'Limited', Corp: 'Corporation' };
+        // Bluebook's short forms of words in case names and in citations to a
+        // case's record, written out wherever they appear.
+        const CITATION_CASE_WORDS = { 'Admin.': 'Admin', 'Agric.': 'Agriculture', "Ass'n": 'Association',
+            "Att'y": 'Attorney', "Att'ys": 'Attorneys', 'Bd.': 'Board', 'Bros.': 'Brothers', 'Cnty.': 'County',
+            "Comm'n": 'Commission', "Comm'r": 'Commissioner', 'Compl.': 'Complaint', 'Cong.': 'Congress',
+            'Ct.': 'Court', 'Ctr.': 'Center', 'Decl.': 'Declaration', "Dep't": 'Department',
+            'Dist.': 'District', 'Div.': 'Division', 'Dkt.': 'Docket', 'Educ.': 'Education', "Env't": 'Environment',
+            'Envtl.': 'Environmental', "Fed'n": 'Federation', 'Gen.': 'General', "Gov't": 'Government',
+            "Hr'g": 'Hearing', 'Hosp.': 'Hospital', 'Indus.': 'Industries', 'Ins.': 'Insurance', 'Inst.': 'Institute',
+            "Int'l": 'International', 'Mem.': 'Memorandum', 'Mfg.': 'Manufacturing', 'Mgmt.': 'Management',
+            'Mktg.': 'Marketing', 'Mot.': 'Motion', 'Mut.': 'Mutual', "Nat'l": 'National', 'Op.': 'Opinion',
+            "Opp'n": 'Opposition', 'Org.': 'Organization', 'Prods.': 'Products', 'Prot.': 'Protection', "Sec'y": 'Secretary', 'Serv.': 'Service',
+            'Servs.': 'Services', 'Sess.': 'Session', "Soc'y": 'Society', 'Univ.': 'University' };
+        // Each word as written, with a straight or curly apostrophe; one
+        // that ends in a letter ("Dep't") only as a whole word.
+        const CITATION_CASE_WORD_PATTERN = new RegExp('\\b(?:' + Object.keys(CITATION_CASE_WORDS).map(word =>
+            word.replace(/\./g, '\\.').replace(/'/g, "['\\u2019]") + (word.endsWith('.') ? '' : '\\b')).join('|') + ')', 'g');
+        // After a match: spaces, then a blank line or the end of the text.
+        const CITATION_PARAGRAPH_END = /[ \t\r]*(?:\n[ \t\r]*(?:\n|$)|$)/y;
+
+        // Every match replaced by what `rewrite` returns for its groups
+        // ([whole match, group 1, ...], "" for a group that took no part) and
+        // the character after it ("" at the end). A match that ends in a
+        // period keeps one if a paragraph or the text ends right after it.
+        function replaceCitation(text, pattern, rewrite) {
+            return text.replace(pattern, (...args) => {
+                const offset = args[args.length - 2];
+                const groups = args.slice(0, args.length - 2).map(group => group ?? '');
+                const end = offset + groups[0].length;
+                let result = rewrite(groups, text.charAt(end));
+                if (groups[0].endsWith('.') && !result.endsWith('.')) {
+                    CITATION_PARAGRAPH_END.lastIndex = end;
+                    if (CITATION_PARAGRAPH_END.test(text)) result += '.';
+                }
+                return result;
+            });
+        }
+
+        // The words of a court's or a statute's name, as in "(D. Del. 2019)"
+        // or "Ariz. Rev. Stat. Ann. §": each loses its period, and a short
+        // form in `words`, the courts' list, or the states' is written out.
+        // Whether a short form is a citation's: a single letter, or in `words`,
+        // the courts' list, or the states'.
+        function citationKnownWord(word, words) {
+            return word.length === 1 || words[word] !== undefined || CITATION_COURT_WORDS[word] !== undefined ||
+                CITATION_PLACES[word] !== undefined;
+        }
+        // Whether a run of words is a citation's: one of its words with a
+        // period is a known short form. So "(Dr. Jane Doe 2019)" is left alone.
+        function citationKnown(run, words) {
+            return (run.match(/\b[A-Z][A-Za-z]*(?=\.(?![A-Za-z0-9]))/g) ?? []).some(word => citationKnownWord(word, words));
+        }
+        function citationRun(run, words) {
+            return run.replace(/\bW\.\s?Va\./g, 'West Virginia').replace(/\b([A-Z][A-Za-z]*)\.(?![A-Za-z0-9])/g,
+                (m, word) => words[word] ?? CITATION_COURT_WORDS[word] ?? CITATION_PLACES[word] ?? word);
+        }
+
+        function applyCitationPronunciations(text) {
+            let result = text;
+            // "Dec. 5, 2026" is "December 5, 2026."
+            result = result.replace(/\b(Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.\s?(?=\d{1,2}(?:st|nd|rd|th)?\b|\d{4}\b)/g,
+                                    (m, month) => CITATION_MONTHS[month] + ' ');
+            // A federal case number, "1:26-cv-01234-ABC," is "1 26 C V 01234 A B C."
+            const spell = letters => letters.toUpperCase().split('').join(' ');
+            result = result.replace(/\b(\d{1,2}):(\d{2})-([A-Za-z]{2,4})-(\d{3,6})((?:-[A-Za-z]{2,4})*)\b/g,
+                (m, office, year, kind, number, judges) => `${office} ${year} ${spell(kind)} ${number}` +
+                    judges.split('-').filter(judge => judge).map(judge => ' ' + spell(judge)).join(''));
+            // Bluebook's "2d" and "3d" before a name ("2d Cir.," "102d Cong.,"
+            // "3d ed."), which Kokoro read as "two days": "2nd" and "3rd."
+            result = result.replace(/\b((?:\d*[02-9])?)([23])d\b(?=\s+(?:[A-Z]|ed\b))/g,
+                                    (m, tens, unit) => tens + unit + (unit === '2' ? 'nd' : 'rd'));
+            result = replaceCitation(result, /\b(\d+(?:st|nd|rd|th))\s?ed\.(?![A-Za-z0-9])/g, g => `${g[1]} edition`);
+            result = replaceCitation(result, /\bFed\.\s?R\.\s?(?:(Civ|Crim|App|Bankr)\.\s?P|(Evid))\./g,
+                g => g[1] ? `Federal Rule of ${CITATION_RULES[g[1]]} Procedure` : 'Federal Rule of Evidence');
+            result = replaceCitation(result, /\bFed\.\s?Reg\./g, () => 'Federal Register');
+            result = replaceCitation(result, /\bCong\.\s?Rec\./g, () => 'Congressional Record');
+            result = result.replace(/\bPub\.\s?L\.\s?(?=No\b)/g, 'Public Law ');
+            result = replaceCitation(result,
+                /\b(1st|2n?d|3r?d|[4-9]th|1[01]th|Fed\.|D\.\s?C\.|First|Second|Third|Fourth|Fifth|Sixth|Seventh|Eighth|Ninth|Tenth|Eleventh|Federal)\s?Cir\./g,
+                g => (g[1] === 'Fed.' ? 'Federal' : g[1].startsWith('D.') ? 'D C' : CITATION_CIRCUITS[g[1]] ?? g[1]) + ' Circuit');
+            for (const [pattern, words] of CITATION_COURTS) result = replaceCitation(result, pattern, () => words);
+            for (const [pattern, words] of CITATION_CALIFORNIA) result = replaceCitation(result, pattern, () => words);
+            result = result.replace(/\b(Pen|Corp|Civ|Gov|Evid|Veh|Fam|Prob|Lab|Ins)\.\s?Code\b/g,
+                                    (m, name) => CITATION_CODE_NAMES[name] + ' Code');
+            result = result.replace(/\bCal\.\s?(?=(?:Penal|Corporations|Civil|Code|Government|Gov['\u2019]t|Evidence|Vehicle|Family|Probate|Labor|Insurance|Business|Health|Food|Welfare|Revenue)\b)/g,
+                                    'California ');
+            result = result.replace(/\b(tit|art|amend|cl|subds?|pars?)\.\s?(?=\d|\(|[IVX]+\b)/g,
+                                    (m, part) => CITATION_PARTS[part] + ' ');
+            result = result.replace(/\b([Cc])h\.\s?(?=\d)/g, (m, c) => (c === 'C' ? 'Chapter' : 'chapter') + ' ');
+            // A reporter between a volume and a page, "123 F.3d 456" or "504
+            // U.S. at 560": "123 F third 456," "504 U S at 560." Only where a
+            // word is a known short form or a series follows, so "5 Bldg. 2" is
+            // left alone; "Rev." alone is as likely a revision as a law review.
+            result = result.replace(/\b(\d{1,4})\s((?:App['\u2019]x|[A-Z][A-Za-z]{0,11}(?![A-Za-z]))\.?(?:\s?(?:App['\u2019]x|[A-Z][A-Za-z]{0,11}(?![A-Za-z]))\.?){0,4})(?:\s?(2d|3d|4th|5th))?(?=\s(?:at\s)?\d)/g,
+                (whole, volume, name, series) => {
+                    if (!name.includes('.')) return whole;
+                    const tokens = name.match(/App['\u2019]x|[A-Z][A-Za-z]*\.?/g)
+                        .map(word => word.replace('.', '').replace('\u2019', "'"));
+                    if (!series && !tokens.some(word => word !== 'Rev' && citationKnownWord(word, CITATION_REPORTER_WORDS))) {
+                        return whole;
+                    }
+                    let words = tokens.map(word => word.length === 1 ? word : CITATION_REPORTER_WORDS[word] ??
+                        CITATION_COURT_WORDS[word] ?? CITATION_PLACES[word] ?? word).join(' ');
+                    if (words === 'F Appendix') words = 'Federal Appendix';
+                    return `${volume} ${words}` + (series ? ' ' + CITATION_SERIES[series] : '');
+                });
+            result = replaceCitation(result, CITATION_CASE_WORD_PATTERN, g => CITATION_CASE_WORDS[g[0].replace('\u2019', "'")]);
+            // A company's short form keeps its period only where a new sentence
+            // seems to start: "Example, Inc. v. Doe" is one name, and "a gift
+            // from Example, Inc. Thanks!" still ends at "Inc."
+            result = replaceCitation(result, /\b(Inc|Co|Ltd|Corp)\.(?=(\s+[A-Z])?)/g,
+                                     g => CITATION_COMPANY_WORDS[g[1]] + (g[2] ? '.' : ''));
+            result = result.replace(/\b(Am|Def|Pub)\.(?=\s[A-Z])/g,
+                                    (m, word) => ({ Am: 'American', Def: 'Defense', Pub: 'Public' })[word]);
+            result = result.replace(/\b(Pl|Def)\.(?=['\u2019]s\b)/g, (m, word) => word === 'Pl' ? 'Plaintiff' : 'Defendant');
+            result = result.replace(/\b(Pls|Defs)\.(?=['\u2019](?![A-Za-z]))/g,
+                                    (m, word) => word === 'Pls' ? 'Plaintiffs' : 'Defendants');
+            result = result.replace(/\bEx\.\s?(?=[A-Z0-9](?![a-z]))/g, 'Exhibit ');
+            result = result.replace(/\b(Tr|Br)\.(?=\s(?:at\s)?\d)/g, (m, word) => word === 'Tr' ? 'Transcript' : 'Brief');
+            // A House or Senate report, "H.R. Rep. No. 95-1234"; a judge, "Doe, J.,
+            // dissenting"; and a case's later history, "aff'd," "rev'd," "cert. denied."
+            result = result.replace(/\b(?:(H)\.\s?R\.|S\.)\s?Rep\.(?=\s?Nos?\.)/g, (m, house) => (house ? 'H R' : 'S') + ' Report');
+            result = result.replace(/\b(J|JJ)\.(?=,|\s\()/g, '$1');
+            result = result.replace(/\b(aff|rev|reh)['\u2019](d|g)\b/g,
+                                    (m, word, end) => ({ affd: 'affirmed', revd: 'reversed', rehg: 'rehearing' })[word + end] ?? m);
+            result = result.replace(/\bcert\.\s?(?=denied|granted|dismissed)/g, 'cert ');
+            // Signals: "cf." is said "C F"; "e.g." and "i.e." "for example" and
+            // "that is"; "Id." (the source just cited) keeps a capital, so
+            // Kokoro says "id," not the letters "I D."
+            result = result.replace(/\b[Cc]f\.(?=\s)/g, 'C F');
+            result = replaceCitation(result, /\b([Ee])\.\s?g\./g, g => g[1] === 'E' ? 'For example' : 'for example');
+            result = replaceCitation(result, /\b([Ii])\.\s?e\./g, g => g[1] === 'I' ? 'That is' : 'that is');
+            result = result.replace(/(\(|\b(?:See|see|Accord|accord|also|C F)\s+)id\./g, (m, before) => before + 'Id.');
+            result = result.replace(/\b[Ii]d\.(?=\s+(?:at\s|¶|§)|\))/g, 'Id');
+            // A Westlaw or Lexis page, "2021 WL 123456, at *3": "at star 3."
+            result = result.replace(/(\b(?:(?:WL|LEXIS)\s\d+,?|Id)\s?at\s)\*(?=\d)/g, '$1star ');
+            result = result.replace(/\b([Nn])o(s?)\.\s?(?=\d)/g,
+                                    (m, n, s) => (n === 'N' ? 'Number' : 'number') + (s ? 's ' : ' '));
+            result = result.replace(/§§\s?/g, 'sections ');
+            result = result.replace(/§(?=\d)/g, '§ ');
+            result = result.replace(/¶¶\s?/g, 'paragraphs ');
+            result = result.replace(/¶\s?/g, 'paragraph ');
+            // "§ 313.2(a)": Kokoro said the "a" as "uh."
+            result = result.replace(/(?<=[\d)])\(a\)/g, '(A)');
+            // "et seq." keeps its period only where a sentence ends.
+            result = result.replace(/\bet\s?seq\.(?!\s+[A-Z]|\s*$)/g, 'et seq');
+            result = result.replace(/\bv\.(?=\s+[A-Z(])/g, 'v');
+            result = result.replace(/\bvs\.(?=\s+[A-Z(])/g, 'versus');
+            result = replaceCitation(result, /\bPh\.\s?D\./g, () => 'P H D');
+            // Initials, "U.S." and "S.D.N.Y.": the letters, "U S."
+            result = replaceCitation(result, /\b[A-Z]\.(?:\s?[A-Z]\.)+/g, (g, next) =>
+                g[0].replace(/[.\s]/g, '').split('').join(' ') + (/[A-Za-z0-9]/.test(next) ? ' ' : ''));
+            // A court and date, "(D. Del. 2019)," and a statute's name before
+            // its section, chapter, or title, "Fla. Stat. § 828.12" or "Okla.
+            // Stat. tit. 21," each only with a known short form in it.
+            result = result.replace(/\(((?:(?:[A-Z][A-Za-z'\u2019]*(?![A-Za-z'\u2019])\.?|\[[^\]\n]*\]|\d{1,2}(?:st|nd|rd|th)|of(?![A-Za-z]))[\s\u2013\u2014-]?)+?)((?:(?:January|February|March|April|May|June|July|August|September|October|November|December)\s\d{1,2},\s)?\d{4})\)/g,
+                (whole, court, date) => court.includes('.') && citationKnown(court, {}) ?
+                    `(${citationRun(court, {})}${date})` : whole);
+            result = result.replace(/\b((?:(?:[A-Z][A-Za-z'\u2019]*(?![A-Za-z'\u2019])\.?,?|&)\s?){1,6}?)(?=§|[Cc]hapter\s\d|[Tt]itle\s\d)/g,
+                (whole, name) => name.includes('.') && citationKnown(name, CITATION_STATUTE_WORDS) ?
+                    citationRun(name, CITATION_STATUTE_WORDS) : whole);
             return result;
         }
         // ============================================================
@@ -2158,8 +2403,10 @@
             // Mobile browsers cut off long utterances, so we chunk by sentence
             splitIntoSentences(text) {
                 // Split on sentence-ending punctuation followed by space or end
-                // Keep the punctuation with the sentence
-                const sentencePattern = /[^.!?]+[.!?]+[\s]*/g;
+                // Keep the punctuation with the sentence. A period between two
+                // digits ("3.5%," "§ 313.2") is a decimal point, not an end
+                // (Dec. 17, 2026); the iPhone app's SpeechText.split agrees.
+                const sentencePattern = /(?:[^.!?]|(?<=\d)\.(?=\d))+[.!?]+[\s]*/g;
                 const sentences = [];
                 let end = 0;
                 let match;
